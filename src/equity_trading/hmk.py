@@ -1138,3 +1138,199 @@ def hb_tables(F: pd.DataFrame, min_cell: int = 30) -> tuple[pd.DataFrame, pd.Dat
                         rec[f"base_{yn[j]}"] = py[j]
                     long.append(rec)
     return pd.DataFrame(long), pd.DataFrame(summ)
+
+
+# ----------------------------------------------------------------------------- HMK 05: time-of-day volatility, big-move class, disjoint conditioners
+O5_NAMES = ("big_down", "down", "flat", "up", "big_up")
+BIG_Z = 2.5
+MIN_SEASON_DAYS = 20
+
+
+def seasonal_factor(df: pd.DataFrame, tf: str) -> np.ndarray:
+    """Per-slot variance factor s_k for each row (mean 1 across a day's slots), estimated only from PREVIOUS days
+    (expanding mean of r^2 per slot, from MIN_SEASON_DAYS days on). Daily bars: 1."""
+    if tf == "1d":
+        return np.ones(len(df))
+    r2 = df.ret_bp.to_numpy(float) ** 2
+    P = pd.DataFrame({"d": df.trade_date.to_numpy(), "k": df.k.to_numpy(), "r2": r2}).pivot_table(
+        index="d", columns="k", values="r2", aggfunc="mean", dropna=False).sort_index()
+    M = P.expanding(min_periods=MIN_SEASON_DAYS).mean().shift(1)
+    S = M.div(M.mean(axis=1), axis=0)
+    s = S.rename_axis(index="trade_date", columns="k").reset_index().melt(id_vars="trade_date", var_name="k",
+                                                                         value_name="s")
+    out = df[["trade_date", "k"]].merge(s, on=["trade_date", "k"], how="left").s.to_numpy(float)
+    return out
+
+
+def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: float = BIG_Z) -> pd.DataFrame:
+    """Volatility in z-units with time-of-day seasonality (HMK 010).
+
+    u = r / sqrt(s_k) (deseasonalized); level_t = EWMA(u^2, span 2N); bar t is judged against
+    sigma_t = sqrt(level_{t-1} * s_k(t)) (information up to the previous bar). c_t = base_band / (sigma_bar_t sqrt(N)),
+    sigma_bar_t = expanding mean of sqrt(level): the same rule as HMK 04 (band / sqrt(N) at average volatility).
+    O (5 states): z = r / sigma_t; <= -big_z big_down, < -c down, |z| <= c flat, > c up, >= big_z big_up.
+    R (3 states): Z = N-bar return sum / sqrt(sum of the N sigma^2); <= -c bear, >= +c bull."""
+    r = df.ret_bp.to_numpy(float)
+    s = seasonal_factor(df, tf)
+    u2 = pd.Series(np.where(np.isfinite(r) & np.isfinite(s), r * r / s, np.nan))
+    nobs = u2.notna().cumsum().to_numpy()
+    level = u2.ewm(span=2 * N, adjust=False, ignore_na=True).mean().to_numpy().copy()
+    level[nobs < 2 * N] = np.nan
+    level_prev = np.r_[np.nan, level[:-1]]
+    sig = np.sqrt(level_prev * s)
+    lvl_sd = np.sqrt(level_prev)
+    sbar = pd.Series(lvl_sd).expanding(min_periods=1).mean().to_numpy()
+    c = base_band * 1e4 / (sbar * math.sqrt(N))
+    z = r / sig
+    O = np.full(len(r), -1, np.int64)
+    okO = np.isfinite(z) & np.isfinite(c)
+    O[okO] = 2
+    O[okO & (z > c)] = 3; O[okO & (z < -c)] = 1
+    O[okO & (z >= big_z)] = 4; O[okO & (z <= -big_z)] = 0
+    S, okS = rolling_sum_bp(r, N)
+    v = pd.Series(sig ** 2).rolling(N, min_periods=N).sum().to_numpy()
+    Z = S / np.sqrt(v)
+    okR = okS & np.isfinite(Z) & np.isfinite(c)
+    R = np.full(len(r), -1, np.int64)
+    R[okR] = 1; R[okR & (Z >= c)] = 2; R[okR & (Z <= -c)] = 0
+    return pd.DataFrame({"season": s, "sigma_bp": sig, "c": c, "z": z, "Z_window": Z, "R": R, "O": O,
+                         "band_pct": c * np.sqrt(v) / 100})
+
+
+def hb_variables2(bars: dict) -> dict:
+    out = {}
+    for tf in HB_TFS:
+        b = bars[tf].reset_index(drop=True)
+        st = vol_states2(b, tf, HB_N[tf], band_for_window(tf, HB_N[tf]))
+        v = pd.concat([b[["trade_date", "k", "ts"]], st], axis=1)
+        v["close_ts"] = v.ts + pd.Timedelta(minutes=TIERS[tf])
+        v["R_start"] = v.ts.shift(HB_N[tf] - 1)              # first bar of the N-bar window
+        v = v[v.close_ts.notna()].sort_values("close_ts").reset_index(drop=True)
+        out[tf] = v
+    return out
+
+
+K_OF = {**{f"R_{tf}": 3 for tf in HB_TFS}, **{f"O_{tf}": 5 for tf in HB_TFS}}
+
+
+def names_of(var: str):
+    return R_NAMES if var.startswith("R_") else O5_NAMES
+
+
+def decision_frame2(V: dict, a: dt.date, b: dt.date) -> pd.DataFrame:
+    """As decision_frame, plus for every variable the time span of its current (last closed) value
+    (O: that bar; R: its N-bar window) and the span of its target bar."""
+    g = V["5m"][["trade_date", "close_ts"]].rename(columns={"close_ts": "tau"})
+    td = pd.to_datetime(g.trade_date).dt.date
+    guard(b)
+    g = g[(td >= a) & (td <= b)].reset_index(drop=True)
+    out = g.copy()
+    for tf in HB_TFS:
+        v = V[tf][["ts", "close_ts", "R_start", "R", "O"]].copy()
+        v["row"] = np.arange(len(v))
+        m = pd.merge_asof(g[["tau"]], v[["close_ts", "row"]], left_on="tau", right_on="close_ts", direction="backward")
+        row = m.row.to_numpy()
+        ok = np.isfinite(row)
+        ri = np.where(ok, row, 0).astype(np.int64)
+        nx = ri + 1
+        okn = ok & (nx < len(v))
+        nx = np.where(okn, nx, 0)
+        for s in ("R", "O"):
+            out[f"{s}_{tf}"] = np.where(ok, v[s].to_numpy()[ri], -1)
+            out[f"{s}_{tf}_next"] = np.where(okn, v[s].to_numpy()[nx], -1)
+        out[f"aligned_{tf}"] = ok & (m.close_ts.to_numpy() == g.tau.to_numpy())
+        nat = np.datetime64("NaT")
+        out[f"O_{tf}_start"] = np.where(ok, v.ts.to_numpy()[ri], nat)
+        out[f"O_{tf}_end"] = np.where(ok, v.close_ts.to_numpy()[ri], nat)
+        out[f"R_{tf}_start"] = np.where(ok, v.R_start.to_numpy()[ri], nat)
+        out[f"R_{tf}_end"] = out[f"O_{tf}_end"]
+        out[f"T_{tf}_start"] = np.where(okn, v.ts.to_numpy()[nx], nat)       # target bar (next bar of tf)
+        out[f"next_close_{tf}"] = np.where(okn, v.close_ts.to_numpy()[nx], nat)
+    return out
+
+
+def _disjoint(F: pd.DataFrame, cs: tuple, y: str) -> np.ndarray:
+    """Rows where no two conditioners share any time and every conditioner ends before the target bar starts."""
+    tf_y = y.split("_", 1)[1]
+    ts_y = pd.to_datetime(F[f"T_{tf_y}_start"]).to_numpy()
+    ok = np.ones(len(F), bool)
+    spans = [(pd.to_datetime(F[f"{c}_start"]).to_numpy(), pd.to_datetime(F[f"{c}_end"]).to_numpy()) for c in cs]
+    for s0, e0 in spans:
+        ok &= e0 <= ts_y
+    if len(spans) == 2:
+        (s0, e0), (s1, e1) = spans
+        ok &= (e0 <= s1) | (e1 <= s0)
+    return ok
+
+
+def hb_tables2(F: pd.DataFrame, min_cell: int = 30) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """hb_tables with 5-state O and a third row set 'disjoint' (pairs): conditioners share no bars with each other
+    and end before the target bar starts. Subsets: all (every target), aligned (targets above 5m), disjoint (pairs)."""
+    import itertools
+    long, summ = [], []
+    conds1 = [(c,) for c in VAR_NAMES]
+    conds2 = list(itertools.combinations(VAR_NAMES, 2))
+    for y in VAR_NAMES:
+        tf_y = y.split("_", 1)[1]
+        ky = K_OF[y]
+        yv = F[f"{y}_next"].to_numpy()
+        for subset in ("all", "aligned", "disjoint"):
+            if subset == "aligned" and tf_y == "5m":
+                continue
+            base = yv >= 0
+            if subset == "aligned":
+                base = base & F[f"aligned_{tf_y}"].to_numpy()
+            for cs in (conds2 if subset == "disjoint" else conds1 + conds2):
+                X = [F[c].to_numpy() for c in cs]
+                ks = [K_OF[c] for c in cs]
+                ok = base.copy()
+                for x in X:
+                    ok &= x >= 0
+                if subset == "disjoint":
+                    ok &= _disjoint(F, cs, y)
+                n = int(ok.sum())
+                ncell = int(np.prod(ks))
+                rec0 = {"target": y, "subset": subset, "conditioners": " & ".join(cs), "k": len(cs), "n": n,
+                        "cells": ncell}
+                if n == 0:
+                    summ.append({**rec0, "cells_ge_min": 0}); continue
+                yk = yv[ok]
+                code = np.zeros(n, np.int64)
+                for x, kx in zip(X, ks):
+                    code = code * kx + x[ok]
+                C = np.bincount(code * ky + yk, minlength=ncell * ky).reshape(ncell, ky).astype(float)
+                nc = C.sum(1)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    P = C / nc[:, None]
+                    py = C.sum(0) / n
+                    if len(cs) == 2:
+                        Ca = np.zeros((ks[0], ky)); np.add.at(Ca, (X[0][ok], yk), 1)
+                        Cb = np.zeros((ks[1], ky)); np.add.at(Cb, (X[1][ok], yk), 1)
+                        Pa = Ca / Ca.sum(1, keepdims=True); Pb = Cb / Cb.sum(1, keepdims=True)
+                        Q = np.array([Pa[i // ks[1]] * Pb[i % ks[1]] / py for i in range(ncell)])
+                        Q = Q / Q.sum(1, keepdims=True)
+                    else:
+                        Q = np.full_like(P, np.nan)
+                    w = nc / n
+                    Hy = -np.nansum(np.where(py > 0, py * np.log(np.where(py > 0, py, 1)), 0))
+                    Hyx = -np.nansum(w[:, None] * np.where(C > 0, P * np.log(np.where(P > 0, P, 1)), 0))
+                    mi = Hy - Hyx
+                    kl = (np.nansum(w[:, None] * np.where((C > 0) & (Q > 0), P * np.log(P / Q), 0))
+                          if len(cs) == 2 else np.nan)
+                big = nc >= min_cell
+                shift = np.nanmax(np.abs(P[big] - py)) if big.any() else np.nan
+                summ.append({**rec0, "cells_ge_min": int(big.sum()), "H_target": Hy, "MI": mi,
+                             "MI_share": mi / Hy if Hy > 0 else np.nan, "max_shift_pp": 100 * shift,
+                             "KL_direct_vs_naive": kl})
+                nm = [names_of(c) for c in cs]
+                yn = names_of(y)
+                for i in range(ncell):
+                    vals = [nm[0][i // ks[1]], nm[1][i % ks[1]]] if len(cs) == 2 else [nm[0][i]]
+                    rec = {"target": y, "subset": subset, "conditioners": " & ".join(cs),
+                           "cond_values": " & ".join(vals), "n": int(nc[i])}
+                    for j in range(ky):
+                        rec[f"P_{yn[j]}"] = P[i, j]
+                        rec[f"naive_{yn[j]}"] = Q[i, j]
+                        rec[f"base_{yn[j]}"] = py[j]
+                    long.append(rec)
+    return pd.DataFrame(long), pd.DataFrame(summ)

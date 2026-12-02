@@ -197,3 +197,37 @@ def test_decision_frame_is_causal(tmp_path):
     pair = long[long.conditioners.str.contains("&")]
     s = pair[[c for c in pair if c.startswith("naive_")]].sum(1).dropna()
     assert np.allclose(s, 1)
+
+
+def test_seasonal_factor_removes_time_of_day(tmp_path):
+    rng = np.random.default_rng(5)
+    days = pd.date_range("2020-01-01", periods=120, freq="D")
+    k = np.tile(np.arange(10), len(days))
+    prof = np.where(np.arange(10) < 3, 3.0, 1.0)                        # first 3 slots 3x more volatile
+    r = rng.normal(0, 10, len(k)) * prof[k]
+    df = pd.DataFrame({"trade_date": np.repeat(days.date, 10), "k": k, "ret_bp": r})
+    s = H.seasonal_factor(df, "1h")
+    assert np.isnan(s[:20 * 10]).all()                                  # needs 20 previous days
+    late = s[-10:]
+    assert late[0] / late[5] == pytest.approx(9.0, rel=0.25)            # variance ratio of the slots
+    st = H.vol_states2(df, "1h", 10, 0.02)
+    z = st.z.to_numpy()[-500:]
+    kk = k[-500:]
+    assert np.nanstd(z[kk < 3]) == pytest.approx(np.nanstd(z[kk >= 3]), rel=0.25)   # z comparable across slots
+
+
+def test_hb_tables2_disjoint_and_states(tmp_path):
+    H.write_synthetic(tmp_path, D(2019, 11, 1), D(2020, 4, 30), effect=0.0)
+    bars = H.session_bars(MB.load_1m("MNQ", D(2019, 11, 1), D(2020, 5, 1)), tiers=H.HB_TFS)
+    V = H.hb_variables2(bars)
+    assert set(V["5m"].O.unique()) <= {-1, 0, 1, 2, 3, 4}
+    F = H.decision_frame2(V, D(2020, 3, 1), D(2020, 4, 30))
+    long, summ = H.hb_tables2(F)
+    assert len(summ[summ.subset == "disjoint"]) == 8 * 28
+    d = summ[(summ.subset == "disjoint") & (summ.conditioners == "O_15m & O_5m") & (summ.target == "O_5m")]
+    a = summ[(summ.subset == "all") & (summ.conditioners == "O_15m & O_5m") & (summ.target == "O_5m")]
+    assert d.n.iloc[0] < a.n.iloc[0]                                    # rows where the 5m bar is inside the 15m bar removed
+    m = H._disjoint(F, ("O_15m", "O_5m"), "O_5m")
+    s15, e15 = pd.to_datetime(F.O_15m_start), pd.to_datetime(F.O_15m_end)
+    s5, e5 = pd.to_datetime(F.O_5m_start), pd.to_datetime(F.O_5m_end)
+    assert ((e15[m] <= s5[m]) | (e5[m] <= s15[m])).all()

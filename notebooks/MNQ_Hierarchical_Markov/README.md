@@ -10,6 +10,7 @@ Protocol: [`HMK 002`](../../discussions/MNQ_Hierarchical_Markov/002_claude_hmk01
 | `02_longer_windows` | 1 h on 40 / 60 bars, 15 m on 60 / 80 bars (daily 20 / ±5% reference); (a) set √time-scaled bands, (b) 3-state HMM on the window return (state means = expected bull / bear returns); same matrices and references as 01 ([`004`](../../discussions/MNQ_Hierarchical_Markov/004_claude_hmk02_longer_windows.md)) | `02/` |
 | `03_tier_independence` | Are the daily, 1 h and 15 m states independent? P(child \| parent) and P(child_{t+1} \| child_t, parent) for 15m \| 1d, 1h \| 1d, 15m \| 1h; mutual information vs circular-shift and shuffled-return references; 8 cases ([`006`](../../discussions/MNQ_Hierarchical_Markov/006_claude_hmk03_tier_independence.md)) | `03/` |
 | `04_hierarchical_tables` | 1D/1h/15m/5m with N = 20/40/60/80 and EWMA volatility-scaled bands; regime (R) and single-bar (O) states; all targets × single and paired last-closed conditioners on the 5m grid, plus aligned subsets; direct vs product of single tables ([`008`](../../discussions/MNQ_Hierarchical_Markov/008_claude_hmk04_hierarchical_tables.md)) | `04/` |
+| `05_hierarchical_tables_v2` | 04 with time-of-day volatility (slot factors × EWMA level), 5-state single bar (big moves \|z\| ≥ 2.5), disjoint-conditioner pair subset; `HMK_CONFIRM=1` → 2023-07 – 2025-12 ([`010`](../../discussions/MNQ_Hierarchical_Markov/010_claude_hmk05_fixes.md)) | `05/`, `05c/` |
 
 **Data.** MNQ `ohlcv-1m` already on disk; nothing from 2023-07 onwards or 2026 is read.
 
