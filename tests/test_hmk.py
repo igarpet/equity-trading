@@ -169,3 +169,31 @@ def test_tier_dependence_on_random_walk(tmp_path):
     assert np.mean(np.array(sh) >= real["15m|1h"]["mi"]) > 0.05     # but not beyond the shuffled reference
     P = H.cond_tables(real["15m|1d"]["counts"])
     assert np.allclose(P.sum(1), 1)
+
+
+def test_vol_states_scaling():
+    rng = np.random.default_rng(3)
+    r = np.r_[rng.normal(0, 10, 2000), rng.normal(0, 40, 2000)]          # volatility quadruples
+    st = H.vol_states(r, 20, 0.02)
+    assert np.isnan(st.sigma_bp[:39]).all() and np.isfinite(st.sigma_bp[40:]).all()
+    assert st.band_pct[3500] > 2 * st.band_pct[1500]                    # band widens with volatility
+    a = st.iloc[1000:2000]; b = st.iloc[3000:4000]
+    assert abs((a.O == 1).mean() - (b.O == 1).mean()) < 0.15            # flat share roughly stable across regimes
+    assert set(st.R.unique()) <= {-1, 0, 1, 2}
+
+
+def test_decision_frame_is_causal(tmp_path):
+    H.write_synthetic(tmp_path, D(2019, 11, 1), D(2020, 3, 31), effect=0.0)
+    bars = H.session_bars(MB.load_1m("MNQ", D(2019, 11, 1), D(2020, 4, 1)), tiers=H.HB_TFS)
+    V = H.hb_variables(bars)
+    F = H.decision_frame(V, D(2020, 2, 1), D(2020, 3, 31))
+    for tf in H.HB_TFS:
+        nc = pd.to_datetime(F[f"next_close_{tf}"], utc=True)
+        assert (nc[nc.notna()] > F.tau[nc.notna()]).all()                  # target bar closes after tau
+    assert F.aligned_5m.all()
+    assert F.aligned_1d.sum() == F.trade_date.nunique()                  # one aligned row per day (the day's close)
+    long, summ = H.hb_tables(F)
+    assert len(summ[summ.subset == "all"]) == 8 * (8 + 28)
+    pair = long[long.conditioners.str.contains("&")]
+    s = pair[[c for c in pair if c.startswith("naive_")]].sum(1).dropna()
+    assert np.allclose(s, 1)

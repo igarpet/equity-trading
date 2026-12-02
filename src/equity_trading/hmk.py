@@ -40,7 +40,7 @@ TICK = 0.25
 USD_PER_TICK = 0.5
 HOLDOUT_START = dt.date(2026, 1, 1)
 SESSION_MIN = 23 * 60
-TIERS = {"1d": SESSION_MIN, "1h": 60, "15m": 15}
+TIERS = {"1d": SESSION_MIN, "1h": 60, "15m": 15, "5m": 5}
 D = dt.date
 
 
@@ -86,7 +86,8 @@ def guard(end: dt.date) -> None:
 
 
 # ----------------------------------------------------------------------------- bars
-def session_bars(m1: pd.DataFrame, cfg: HMKConfig = HMKConfig()) -> dict[str, pd.DataFrame]:
+def session_bars(m1: pd.DataFrame, cfg: HMKConfig = HMKConfig(),
+                 tiers: tuple = ("1d", "1h", "15m")) -> dict[str, pd.DataFrame]:
     """1-minute bars (index ts UTC: close, volume, instrument_id) -> {'1d','1h','15m'} grids.
 
     Columns: trade_date, k (bar in day), ts (bar open UTC), close (carried within day), minutes, iid,
@@ -106,7 +107,8 @@ def session_bars(m1: pd.DataFrame, cfg: HMKConfig = HMKConfig()) -> dict[str, pd
     good = dm.index[dm >= cfg.min_day_minutes]
     base = base[base.trade_date.isin(good)]
     out = {}
-    for tier, width in TIERS.items():
+    for tier in tiers:
+        width = TIERS[tier]
         n = SESSION_MIN // width
         b = base.assign(k=base.mos // width)
         g = b.groupby(["trade_date", "k"], sort=True)
@@ -991,3 +993,148 @@ def cond_transitions(C3: np.ndarray) -> dict:
         out[f"parent {name}"] = pd.DataFrame(to_probs(C3[g]), index=STATE_NAMES, columns=STATE_NAMES)
     out["pooled"] = pd.DataFrame(to_probs(C3.sum(0)), index=STATE_NAMES, columns=STATE_NAMES)
     return out
+
+
+# ----------------------------------------------------------------------------- HMK 04: hierarchical tables, vol-scaled bands
+HB_N = {"1d": 20, "1h": 40, "15m": 60, "5m": 80}
+HB_TFS = ("1d", "1h", "15m", "5m")
+R_NAMES = ("bear", "side", "bull")
+O_NAMES = ("down", "flat", "up")
+
+
+def vol_states(ret_bp: np.ndarray, N: int, base_band: float) -> pd.DataFrame:
+    """Regime R (N-bar) and single-bar O states with volatility-scaled bands, all from closed bars.
+
+    sigma_t: EWMA of squared bar returns, span 2N (bar t included: it has closed). sigma_bar_t: expanding mean of
+    sigma (causal). band_t = base_band x sigma_t / sigma_bar_t. R: N-bar log-return sum >= +band_t bull,
+    <= -band_t bear. O: bar return > +band_t / sqrt(N) up, < -band_t / sqrt(N) down, else flat."""
+    r = np.asarray(ret_bp, float)
+    r2 = pd.Series(np.where(np.isfinite(r), r * r, np.nan))
+    nobs = r2.notna().cumsum().to_numpy()
+    sig = np.sqrt(r2.ewm(span=2 * N, adjust=False, ignore_na=True).mean().to_numpy())
+    sig[nobs < 2 * N] = np.nan
+    sbar = pd.Series(sig).expanding(min_periods=1).mean().to_numpy()
+    ratio = sig / sbar
+    band = base_band * 1e4 * ratio                                   # bp
+    S, okS = rolling_sum_bp(r, N)
+    R = np.ones(len(r), np.int64); R[S >= band] = 2; R[S <= -band] = 0
+    thr = band / math.sqrt(N)
+    O = np.ones(len(r), np.int64); O[r > thr] = 2; O[r < -thr] = 0
+    okR = okS & np.isfinite(band)
+    okO = np.isfinite(r) & np.isfinite(thr)
+    return pd.DataFrame({"sigma_bp": sig, "sigma_bar_bp": sbar, "ratio": ratio, "band_pct": band / 100,
+                         "S_pct": S / 100, "R": np.where(okR, R, -1), "O": np.where(okO, O, -1)})
+
+
+def hb_variables(bars: dict) -> dict:
+    """Per timeframe: bar close time (UTC) and the R / O states (-1 = undefined)."""
+    out = {}
+    for tf in HB_TFS:
+        b = bars[tf].reset_index(drop=True)
+        st = vol_states(b.ret_bp.to_numpy(float), HB_N[tf], band_for_window(tf, HB_N[tf]))
+        v = pd.concat([b[["trade_date", "k", "ts"]], st], axis=1)
+        v["close_ts"] = v.ts + pd.Timedelta(minutes=TIERS[tf])
+        v = v[v.close_ts.notna()].sort_values("close_ts").reset_index(drop=True)
+        out[tf] = v
+    return out
+
+
+VAR_NAMES = tuple(f"{m}_{tf}" for tf in HB_TFS for m in ("R", "O"))
+
+
+def decision_frame(V: dict, a: dt.date, b: dt.date) -> pd.DataFrame:
+    """One row per 5m bar close tau in [a, b]. For every variable: its value at the LAST CLOSED bar of its timeframe
+    (close <= tau) and its value at the NEXT bar of that timeframe (the target), plus 'aligned_<tf>' = the
+    timeframe's bar closed exactly at tau (the next bar has not started: no part of it is known)."""
+    g = V["5m"][["trade_date", "close_ts"]].rename(columns={"close_ts": "tau"})
+    td = pd.to_datetime(g.trade_date).dt.date
+    g = g[(td >= a) & (td <= b)].reset_index(drop=True)
+    out = g.copy()
+    for tf in HB_TFS:
+        v = V[tf][["close_ts", "R", "O"]].copy()
+        v["row"] = np.arange(len(v))
+        m = pd.merge_asof(g[["tau"]], v[["close_ts", "row"]], left_on="tau", right_on="close_ts", direction="backward")
+        row = m.row.to_numpy()
+        ok = np.isfinite(row)
+        ri = np.where(ok, row, 0).astype(np.int64)
+        nx = ri + 1
+        okn = ok & (nx < len(v))
+        nx = np.where(okn, nx, 0)
+        for s in ("R", "O"):
+            out[f"{s}_{tf}"] = np.where(ok, v[s].to_numpy()[ri], -1)
+            out[f"{s}_{tf}_next"] = np.where(okn, v[s].to_numpy()[nx], -1)
+        out[f"aligned_{tf}"] = ok & (m.close_ts.to_numpy() == g.tau.to_numpy())
+        out[f"next_close_{tf}"] = np.where(okn, v.close_ts.to_numpy()[nx], np.datetime64("NaT"))
+    return out
+
+
+def _names(var: str):
+    return R_NAMES if var.startswith("R_") else O_NAMES
+
+
+def hb_tables(F: pd.DataFrame, min_cell: int = 30) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every target (next value of a variable) against every single conditioner and every pair of conditioners
+    (current last-closed values). Two row sets per target: all 5m decision times, and 'aligned' (decision at the
+    close of the target's own bar). Returns (long table of probabilities, one summary row per table)."""
+    import itertools
+    long, summ = [], []
+    conds1 = [(c,) for c in VAR_NAMES]
+    conds2 = list(itertools.combinations(VAR_NAMES, 2))
+    for y in VAR_NAMES:
+        tf_y = y.split("_", 1)[1]
+        yv = F[f"{y}_next"].to_numpy()
+        for subset in ("all", "aligned"):
+            if subset == "aligned" and tf_y == "5m":
+                continue
+            base = (yv >= 0) & (F[f"aligned_{tf_y}"].to_numpy() if subset == "aligned" else True)
+            py_all = np.bincount(yv[base], minlength=3) / max(base.sum(), 1)
+            for cs in conds1 + conds2:
+                X = [F[c].to_numpy() for c in cs]
+                ok = base.copy()
+                for x in X:
+                    ok &= x >= 0
+                n = int(ok.sum())
+                if n == 0:
+                    continue
+                yk = yv[ok]
+                code = np.zeros(n, np.int64)
+                for x in X:
+                    code = code * 3 + x[ok]
+                ncell = 3 ** len(cs)
+                C = np.bincount(code * 3 + yk, minlength=ncell * 3).reshape(ncell, 3)
+                nc = C.sum(1)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    P = C / nc[:, None]
+                    py = C.sum(0) / n
+                    # naive product of single-conditioner tables (only for pairs)
+                    if len(cs) == 2:
+                        Ca = np.zeros((3, 3)); np.add.at(Ca, (X[0][ok], yk), 1)
+                        Cb = np.zeros((3, 3)); np.add.at(Cb, (X[1][ok], yk), 1)
+                        Pa = Ca / Ca.sum(1, keepdims=True); Pb = Cb / Cb.sum(1, keepdims=True)
+                        Q = np.array([Pa[i // 3] * Pb[i % 3] / py for i in range(9)])
+                        Q = Q / Q.sum(1, keepdims=True)
+                    else:
+                        Q = np.full_like(P, np.nan)
+                    w = nc / n
+                    Hy = -np.nansum(py * np.log(np.where(py > 0, py, 1)))
+                    Hyx = -np.nansum(w[:, None] * np.where(C > 0, P * np.log(np.where(P > 0, P, 1)), 0))
+                    mi = Hy - Hyx
+                    kl = np.nansum(w[:, None] * np.where((C > 0) & (Q > 0), P * np.log(P / Q), 0)) if len(cs) == 2 else np.nan
+                big = nc >= min_cell
+                shift = np.nanmax(np.abs(P[big] - py)) if big.any() else np.nan
+                summ.append({"target": y, "subset": subset, "conditioners": " & ".join(cs), "k": len(cs), "n": n,
+                             "cells": ncell, "cells_ge_min": int(big.sum()), "H_target": Hy, "MI": mi,
+                             "MI_share": mi / Hy if Hy > 0 else np.nan, "max_shift_pp": 100 * shift,
+                             "KL_direct_vs_naive": kl})
+                names = [_names(c) for c in cs]
+                yn = _names(y)
+                for i in range(ncell):
+                    vals = [names[0][i // 3], names[1][i % 3]] if len(cs) == 2 else [names[0][i]]
+                    rec = {"target": y, "subset": subset, "conditioners": " & ".join(cs),
+                           "cond_values": " & ".join(vals), "n": int(nc[i])}
+                    for j in range(3):
+                        rec[f"P_{yn[j]}"] = P[i, j]
+                        rec[f"naive_{yn[j]}"] = Q[i, j]
+                        rec[f"base_{yn[j]}"] = py[j]
+                    long.append(rec)
+    return pd.DataFrame(long), pd.DataFrame(summ)

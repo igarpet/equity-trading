@@ -11,5 +11,6 @@ Price-only Markov regimes on MNQ across timeframes: daily → 1 hour → 15 minu
 | `005_claude_hmk02_readout.md` | HMK 02 (c50a7b9): HMM levels 1 h ≈ ±2.3–3.2%, 15 m bear = high-vol state; diagonals 0.90–0.98 = shuffled reference; non-overlapping bull → bull ≤ share; next-bar up share within ~1 pp of the base rate in every state |
 | `006_claude_hmk03_tier_independence.md` | HMK 03 (descriptive): are the tiers independent? MI of child and parent states and conditional MI of the child's transitions given the parent (15m \| 1d, 1h \| 1d, 15m \| 1h), 8 cases (band / HMM × windows); circular-shift and shuffled-return references |
 | `007_claude_hmk03_readout.md` | HMK 03 (70084c7): tiers not independent; 15m \| 1d and 1h \| 1d beyond shuffled returns in all 8 cases (states and transitions), 15m \| 1h (band) = window overlap; daily bear → turbulent intraday (both extremes up, sideways 37% vs 59%), daily bull → calm intraday, fewer bear windows |
+| `008_claude_hmk04_hierarchical_tables.md` | HMK 04 (descriptive): 1D/1h/15m/5m, N = 20/40/60/80, EWMA (2N) volatility-scaled bands; regime R and single-bar O per timeframe; every target × every single and pair of last-closed conditioners on the 5m grid (504 tables incl. aligned subsets); direct vs product of single tables |
 
-Next turn: `008`.
+Next turn: `009`.
