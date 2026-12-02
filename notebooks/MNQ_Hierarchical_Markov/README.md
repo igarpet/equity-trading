@@ -24,3 +24,5 @@ Protocol: [`HMK 002`](../../discussions/MNQ_Hierarchical_Markov/002_claude_hmk01
 **Result HMK 02 (run `c50a7b9`, readout [`005`](../../discussions/MNQ_Hierarchical_Markov/005_claude_hmk02_readout.md)).** Longer windows and the HMM raise persistence to 0.90–0.98, all of it matched by shuffled returns for bull/bear; next-bar up share stays within ~1 pp of the base rate in every state.
 
 **Result HMK 03 (run `70084c7`, readout [`007`](../../discussions/MNQ_Hierarchical_Markov/007_claude_hmk03_readout.md)).** The daily state is not independent of the 1 h and 15 m states or transitions (beyond shuffled returns in all 8 cases); mostly a volatility effect (daily bear = turbulent intraday, daily bull = calm) with a smaller directional tilt. 15 m \| 1 h dependence (band) is the window overlap.
+
+**Result HMK 04 (run `a47130c`, readout [`009`](../../discussions/MNQ_Hierarchical_Markov/009_claude_hmk04_readout.md)).** Volatility-scaled bands work; single-bar states still encode volatility (and time of day), not direction; top-down effects on the next lower-timeframe bar ≤ 1.6 pp; one daily-horizon reversal pattern on ≈ 160–250 days per cell.
