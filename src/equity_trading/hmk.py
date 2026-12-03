@@ -1212,7 +1212,7 @@ def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: floa
     R = np.full(len(r), -1, np.int64)
     R[okR] = 1; R[okR & (Z >= c)] = 2; R[okR & (Z <= -c)] = 0
     return pd.DataFrame({"season": s, "sigma_bp": sig, "c": c, "z": z, "Z_window": Z, "R": R, "O": O,
-                         "band_pct": c * np.sqrt(v) / 100})
+                         "band_pct": c * np.sqrt(v) / 100, "r_bp": r, "level_prev": level_prev, "s_f": s_f})
 
 
 def hb_variables2(bars: dict) -> dict:
@@ -1352,3 +1352,154 @@ def hb_tables2(F: pd.DataFrame, min_cell: int = 30) -> tuple[pd.DataFrame, pd.Da
                         rec[f"base_{yn[j]}"] = py[j]
                     long.append(rec)
     return pd.DataFrame(long), pd.DataFrame(summ)
+
+
+# ----------------------------------------------------------------------------- HMK 06: k bars ahead, flat runs
+RUN_BINS = (0, 1, 2, 3, 4, 5, 6, 9, 13, 21)
+RUN_LABELS = ("0", "1", "2", "3", "4", "5", "6-8", "9-12", "13-20", "21+")
+
+
+def run_bin(run: np.ndarray) -> np.ndarray:
+    return np.searchsorted(np.array(RUN_BINS), run, side="right") - 1
+
+
+def flat_runs(v: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Length of the run of quiet bars ending at each bar (0 if the bar is not quiet) and the index where it began.
+    Quiet = O flat, or an empty bar (no trade: no movement). Undefined non-empty bars (warm-up) break the run."""
+    O = v.O.to_numpy()
+    empty = ~np.isfinite(v.r_bp.to_numpy()) & np.isfinite(v.level_prev.to_numpy())
+    quiet = (O == 2) | empty
+    run = np.zeros(len(O), np.int64)
+    c = 0
+    for i, q in enumerate(quiet):
+        c = c + 1 if q else 0
+        run[i] = c
+    start = np.arange(len(O)) - run + 1
+    return run, start
+
+
+def classify_o(z: np.ndarray, c: np.ndarray, big_z: float = BIG_Z) -> np.ndarray:
+    O = np.full(len(z), -1, np.int64)
+    ok = np.isfinite(z) & np.isfinite(c)
+    O[ok] = 2
+    O[ok & (z > c)] = 3; O[ok & (z < -c)] = 1
+    O[ok & (z >= big_z)] = 4; O[ok & (z <= -big_z)] = 0
+    return O
+
+
+def slot_base(states: np.ndarray, slot: np.ndarray, mask: np.ndarray, K: int) -> np.ndarray:
+    """Share of each state per time-of-day slot (rows ``mask``, defined states): the time-of-day baseline."""
+    ns = int(slot.max()) + 1
+    C = np.zeros((ns, K))
+    ok = mask & (states >= 0)
+    np.add.at(C, (slot[ok], states[ok]), 1)
+    tot = C.sum(1, keepdims=True)
+    B = np.divide(C, tot, out=np.full_like(C, np.nan), where=tot > 0)
+    return B
+
+
+def kstep_tables(states: np.ndarray, slot: np.ndarray, mask: np.ndarray, K: int, kmax: int = 12) -> pd.DataFrame:
+    """P(state_{t+k} | state_t) counted directly for k = 1..kmax, next to (i) the Markov prediction P1^k and
+    (ii) the time-of-day expectation (mean slot base rate of bar t+k over the same rows)."""
+    B = slot_base(states, slot, mask, K)
+    rows = []
+    P1 = None
+    for k in range(1, kmax + 1):
+        a, b = states[:-k], states[k:]
+        ok = (a >= 0) & (b >= 0) & mask[:-k]
+        C = np.zeros((K, K)); np.add.at(C, (a[ok], b[ok]), 1)
+        P = C / C.sum(1, keepdims=True)
+        if k == 1:
+            P1 = np.nan_to_num(P)
+        Mk = np.linalg.matrix_power(P1, k)
+        Bt = B[slot[k:]]
+        for i in range(K):
+            sel = ok & (a == i)
+            E = np.nanmean(Bt[sel], axis=0) if sel.any() else np.full(K, np.nan)
+            for j in range(K):
+                rows.append({"k": k, "from": i, "to": j, "n_from": int(C[i].sum()), "P_direct": P[i, j],
+                             "P_markov": Mk[i, j], "P_time_of_day": E[j]})
+    return pd.DataFrame(rows)
+
+
+def kstep_divergence(t: pd.DataFrame) -> pd.DataFrame:
+    """Per k: average KL of the direct table against the Markov prediction and against the time-of-day expectation."""
+    out = []
+    for k, g in t.groupby("k"):
+        w = g.groupby("from").n_from.first(); w = w / w.sum()
+        kl_m = kl_t = 0.0
+        for i, h in g.groupby("from"):
+            p = h.P_direct.to_numpy(); m = h.P_markov.to_numpy(); e = h.P_time_of_day.to_numpy()
+            ok = p > 0
+            kl_m += w[i] * float(np.sum(p[ok] * np.log(p[ok] / np.maximum(m[ok], 1e-12))))
+            kl_t += w[i] * float(np.sum(p[ok] * np.log(p[ok] / np.maximum(e[ok], 1e-12))))
+        out.append({"k": k, "KL_direct_vs_markov": kl_m, "KL_direct_vs_time_of_day": kl_t})
+    return pd.DataFrame(out)
+
+
+def same_tf_flatrun(v: pd.DataFrame, mask: np.ndarray, kmax: int = 12) -> pd.DataFrame:
+    """Same timeframe: state of bar t+k given the quiet run ending at bar t (run 0 = bar t not quiet).
+    Three versions of the t+k state: as classified ('direct'), the time-of-day expectation, and re-classified with
+    sigma frozen at the level before the run began ('frozen')."""
+    run, start = flat_runs(v)
+    O = v.O.to_numpy(); slot = v.k.to_numpy(); rb = run_bin(run)
+    r = v.r_bp.to_numpy(); lp = v.level_prev.to_numpy(); sf = v.s_f.to_numpy(); c = v.c.to_numpy()
+    B = slot_base(O, slot, mask, 5)
+    n = len(O)
+    rows = []
+    for k in range(1, kmax + 1):
+        t = np.arange(n - k)
+        ok = mask[t] & (O[t + k] >= 0)
+        s0 = np.clip(start[t], 0, n - 1)
+        sig_fr = np.sqrt(lp[s0] * sf[t + k])
+        Ofr = classify_o(r[t + k] / sig_fr, c[t + k])
+        for bi, lab in enumerate(RUN_LABELS):
+            sel = ok & (rb[t] == bi)
+            m = int(sel.sum())
+            if m == 0:
+                continue
+            d = np.bincount(O[t + k][sel], minlength=5) / m
+            e = np.nanmean(B[slot[t + k][sel]], axis=0)
+            fsel = sel & (Ofr >= 0)
+            f = np.bincount(Ofr[fsel], minlength=5) / max(fsel.sum(), 1)
+            for j, nm in enumerate(O5_NAMES):
+                rows.append({"k": k, "run": lab, "n": m, "state": nm, "P_direct": d[j], "P_time_of_day": e[j],
+                             "P_frozen_sigma": f[j]})
+    return pd.DataFrame(rows)
+
+
+def cross_flatrun(V: dict, A: str, Bt: str, a: dt.date, b: dt.date, kmax: int = 12) -> pd.DataFrame:
+    """Quiet run on timeframe A (at its last closed bar) -> state of timeframe B's next k bars, decided at the close
+    of a B bar (for B = 5m every 5m close). Time-of-day expectation from B's slot base rates."""
+    g = V["5m"][["trade_date", "close_ts"]].rename(columns={"close_ts": "tau"})
+    td = pd.to_datetime(g.trade_date).dt.date
+    g = g[(td >= a) & (td <= b)].reset_index(drop=True)
+    def asof(tf):
+        v = V[tf][["close_ts"]].copy(); v["row"] = np.arange(len(v))
+        m = pd.merge_asof(g[["tau"]], v, left_on="tau", right_on="close_ts", direction="backward")
+        return m.row.to_numpy(), (m.close_ts.to_numpy() == g.tau.to_numpy())
+    ra, _ = asof(A)
+    rbw, aligned = asof(Bt)
+    okr = np.isfinite(ra) & np.isfinite(rbw) & aligned
+    ra = np.where(okr, ra, 0).astype(np.int64); rbw = np.where(okr, rbw, 0).astype(np.int64)
+    runA, _ = flat_runs(V[A]); binA = run_bin(runA)[ra]
+    vB = V[Bt]; OB = vB.O.to_numpy(); slotB = vB.k.to_numpy()
+    tdB = pd.to_datetime(vB.trade_date).dt.date.to_numpy()
+    BB = slot_base(OB, slotB, (tdB >= a) & (tdB <= b), 5)
+    rows = []
+    for k in range(1, kmax + 1):
+        tgt = rbw + k
+        okk = okr & (tgt < len(OB))
+        tgt = np.where(okk, tgt, 0)
+        okk &= OB[tgt] >= 0
+        for bi, lab in enumerate(RUN_LABELS):
+            sel = okk & (binA == bi)
+            m = int(sel.sum())
+            if m == 0:
+                continue
+            d = np.bincount(OB[tgt][sel], minlength=5) / m
+            e = np.nanmean(BB[slotB[tgt][sel]], axis=0)
+            for j, nm in enumerate(O5_NAMES):
+                rows.append({"A": A, "B": Bt, "k": k, "run": lab, "n": m, "state": nm, "P_direct": d[j],
+                             "P_time_of_day": e[j]})
+    return pd.DataFrame(rows)

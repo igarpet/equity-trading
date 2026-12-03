@@ -18,5 +18,6 @@ Price-only Markov regimes on MNQ across timeframes: daily → 1 hour → 15 minu
 | `012_claude_hmk05_rerun_readout.md` | HMK 05 run 7c766f5 (0.1.1): var(z) ≈ 1 except event slots (07:30 CT data, 15:00–16:00 CT close); bug: pre-June-2021 CME 15:15–15:30 halt voided R_15m / R_5m on 30–46% of rows (fix 0.1.2); single bars: time of day explained most flat clustering, left vol clustering + small reversal; daily regime → next intraday bar ≈ nothing |
 | `013_claude_hmk05_readout.md` | HMK 05 (831c4b0, 0.1.2): checks pass; hierarchy carries volatility (extremes → extremes) and small reversals (after down / big down bars, bear regimes, 40-h declines), no top-down trend continuation; Bayes product ≈ direct for disjoint conditioners |
 | `014_claude_hmk05_bottom_up.md` | Bottom-up from HMK 05: last lower-TF bar → next higher-TF bar shows volatility + reversal (last 15m big down → next hour up 29%); into the daily bar MI ≈ small-sample bias (≈ 840 days), only the regime-reversal pattern is consistent; lower → higher regime largely nested windows |
+| `015_claude_hmk06_kstep_flatruns.md` | HMK 06 (descriptive): k = 1–12 bars ahead counted directly vs Markov P1^k vs time of day, O and R, all timeframes; quiet runs → next k bars (same timeframe, with frozen-σ control) and across all 16 timeframe pairs |
 
-Next turn: `015`.
+Next turn: `016`.

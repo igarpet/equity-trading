@@ -265,3 +265,29 @@ def test_regime_defined_through_recurring_empty_slot():
     late = st.iloc[-600:]
     assert (late.R >= 0).mean() == 1.0
     assert (late.O[k[-600:] == 9] == -1).all() and (late.O[k[-600:] != 9] >= 0).all()
+
+
+def test_flat_runs_and_kstep():
+    v = pd.DataFrame({"O": [2, 2, 3, 2, -1, 2, 0], "r_bp": [1, 1, 9, 1, np.nan, 1, -9.0],
+                      "level_prev": [1.0] * 7})
+    run, start = H.flat_runs(v)
+    assert run.tolist() == [1, 2, 0, 1, 2, 3, 0]                       # the empty bar continues the quiet run
+    assert start[5] == 3
+    assert H.run_bin(np.array([0, 1, 5, 7, 12, 30])).tolist() == [0, 1, 5, 6, 7, 9]
+    rng = np.random.default_rng(8)
+    st = rng.integers(0, 3, 5000); slot = np.tile(np.arange(10), 500)
+    t = H.kstep_tables(st, slot, np.ones(5000, bool), 3, kmax=3)
+    assert np.allclose(t.groupby(["k", "from"]).P_direct.sum(), 1)
+    d = H.kstep_divergence(t)
+    assert (d.KL_direct_vs_markov < 0.01).all()                         # iid states: Markov and direct agree
+
+
+def test_cross_flatrun_runs(tmp_path):
+    H.write_synthetic(tmp_path, D(2019, 11, 1), D(2020, 3, 31), effect=0.0)
+    bars = H.session_bars(MB.load_1m("MNQ", D(2019, 11, 1), D(2020, 4, 1)), tiers=H.HB_TFS)
+    V = H.hb_variables2(bars)
+    x = H.cross_flatrun(V, "5m", "1h", D(2020, 2, 1), D(2020, 3, 31), kmax=2)
+    assert set(x.k) == {1, 2} and np.allclose(x.groupby(["k", "run"]).P_direct.sum(), 1)
+    m = (pd.to_datetime(V["5m"].trade_date).dt.date >= D(2020, 2, 1)).to_numpy()
+    s = H.same_tf_flatrun(V["5m"], m, kmax=2)
+    assert np.allclose(s.groupby(["k", "run"]).P_direct.sum(), 1)
