@@ -31,3 +31,5 @@ Protocol: [`HMK 002`](../../discussions/MNQ_Hierarchical_Markov/002_claude_hmk01
 **HMK 05 run `9e0a7be`:** not read — the time-of-day check failed ([`011`](../../discussions/MNQ_Hierarchical_Markov/011_claude_hmk05_check_failed.md)); engine 0.1.1 fixes it; rerun 05.
 
 **HMK 05 run `7c766f5` (0.1.1):** partial readout [`012`](../../discussions/MNQ_Hierarchical_Markov/012_claude_hmk05_rerun_readout.md); R_15m / R_5m coverage bug fixed in 0.1.2; rerun 05.
+
+**Result HMK 05 (run `831c4b0`, 0.1.2, readout [`013`](../../discussions/MNQ_Hierarchical_Markov/013_claude_hmk05_readout.md)).** Coverage and time-of-day checks pass. Volatility and small reversals across the tiers; no top-down trend continuation.
