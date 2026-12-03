@@ -250,3 +250,18 @@ def test_seasonal_factor_robust_to_early_outliers_and_empty_bars():
     st = H.vol_states2(df, "1h", 10, 0.02)
     assert np.isfinite(st.z.to_numpy()[np.isfinite(st.z.to_numpy())]).all()
     assert (st.O.to_numpy()[minutes == 0] == -1).all()                  # empty bars are not observations
+
+
+def test_regime_defined_through_recurring_empty_slot():
+    """A slot that never trades (e.g. the pre-2021 CME 15:15-15:30 CT halt) must not void the N-bar regime."""
+    rng = np.random.default_rng(7)
+    days = pd.date_range("2020-01-01", periods=120, freq="D")
+    k = np.tile(np.arange(12), len(days))
+    r = rng.normal(0, 10, len(k))
+    minutes = np.where(k == 9, 0, 5)
+    r[minutes == 0] = 0.0
+    df = pd.DataFrame({"trade_date": np.repeat(days.date, 12), "k": k, "ret_bp": r, "minutes": minutes})
+    st = H.vol_states2(df, "15m", 30, 0.01)
+    late = st.iloc[-600:]
+    assert (late.R >= 0).mean() == 1.0
+    assert (late.O[k[-600:] == 9] == -1).all() and (late.O[k[-600:] != 9] >= 0).all()

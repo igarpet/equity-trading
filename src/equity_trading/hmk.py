@@ -35,7 +35,7 @@ from numba import njit
 
 from .futures import CHICAGO, cme_trade_date
 
-HMK_VERSION = "0.1.1"
+HMK_VERSION = "0.1.2"
 TICK = 0.25
 USD_PER_TICK = 0.5
 HOLDOUT_START = dt.date(2026, 1, 1)
@@ -1192,7 +1192,8 @@ def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: floa
     level = u2.ewm(span=2 * N, adjust=False, ignore_na=True).mean().to_numpy().copy()
     level[nobs < 2 * N] = np.nan
     level_prev = np.r_[np.nan, level[:-1]]
-    sig = np.sqrt(level_prev * s)
+    s_f = np.where(np.isfinite(s), s, 1.0)                 # slot without history yet: no adjustment
+    sig = np.sqrt(level_prev * s_f)
     lvl_sd = np.sqrt(level_prev)
     sbar = pd.Series(lvl_sd).expanding(min_periods=1).mean().to_numpy()
     c = base_band * 1e4 / (sbar * math.sqrt(N))
@@ -1203,7 +1204,9 @@ def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: floa
     O[okO & (z > c)] = 3; O[okO & (z < -c)] = 1
     O[okO & (z >= big_z)] = 4; O[okO & (z <= -big_z)] = 0
     S, okS = rolling_sum_bp(r, N)
-    v = pd.Series(sig ** 2).rolling(N, min_periods=N).sum().to_numpy()
+    # empty bars add nothing to the N-bar return, so they add nothing to its variance either (v0.1.2, HMK 012)
+    v = pd.Series(np.where(np.isfinite(r), sig ** 2, 0.0)).rolling(N, min_periods=N).sum().to_numpy().copy()
+    v[~np.isfinite(pd.Series(level_prev).rolling(N, min_periods=N).sum().to_numpy())] = np.nan
     Z = S / np.sqrt(v)
     okR = okS & np.isfinite(Z) & np.isfinite(c)
     R = np.full(len(r), -1, np.int64)

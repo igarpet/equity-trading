@@ -15,5 +15,6 @@ Price-only Markov regimes on MNQ across timeframes: daily → 1 hour → 15 minu
 | `009_claude_hmk04_readout.md` | HMK 04 (a47130c): bands move ×3 with volatility; single-bar states still volatility (extreme → extreme of either sign); daily regime moves next 5m/1h bar probabilities by ≤ 1.6 pp; daily-horizon reversal (after a 40 h up regime next day up 19.8% vs 27.7%), small n, needs later window; product rule ≈ direct except for overlapping conditioners; time-of-day volatility not removed |
 | `010_claude_hmk05_fixes.md` | HMK 05: fixes of HMK 009 §7 — time-of-day slot factors × EWMA level (causal), 5-state single bar with big moves (\|z\| ≥ 2.5), disjoint-conditioner pair subset, `HMK_CONFIRM` for 2023-07 – 2025-12; 728 tables |
 | `011_claude_hmk05_check_failed.md` | HMK 05 run 9e0a7be not read: var(z) by slot not flat (overnight < 1, 07:30 CT ≈ 3), infinite z. Causes: empty bars counted as 0 returns; expanding r² slot profile dominated by 2020. Fix (0.1.1): empty bars NaN, slot factor from 60-day mean \|r\|; numeric var(z) check added |
+| `012_claude_hmk05_rerun_readout.md` | HMK 05 run 7c766f5 (0.1.1): var(z) ≈ 1 except event slots (07:30 CT data, 15:00–16:00 CT close); bug: pre-June-2021 CME 15:15–15:30 halt voided R_15m / R_5m on 30–46% of rows (fix 0.1.2); single bars: time of day explained most flat clustering, left vol clustering + small reversal; daily regime → next intraday bar ≈ nothing |
 
-Next turn: `012`.
+Next turn: `013`.
