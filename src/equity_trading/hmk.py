@@ -35,7 +35,7 @@ from numba import njit
 
 from .futures import CHICAGO, cme_trade_date
 
-HMK_VERSION = "0.1.0"
+HMK_VERSION = "0.1.1"
 TICK = 0.25
 USD_PER_TICK = 0.5
 HOLDOUT_START = dt.date(2026, 1, 1)
@@ -1146,20 +1146,35 @@ BIG_Z = 2.5
 MIN_SEASON_DAYS = 20
 
 
-def seasonal_factor(df: pd.DataFrame, tf: str) -> np.ndarray:
-    """Per-slot variance factor s_k for each row (mean 1 across a day's slots), estimated only from PREVIOUS days
-    (expanding mean of r^2 per slot, from MIN_SEASON_DAYS days on). Daily bars: 1."""
+SEASON_DAYS = 60
+SEASON_FLOOR = 0.05
+
+
+def traded_returns(df: pd.DataFrame) -> np.ndarray:
+    """Bar returns with EMPTY bars (no traded minute: close carried forward, return 0) set to NaN."""
+    r = df.ret_bp.to_numpy(float).copy()
+    if "minutes" in df:
+        r[df.minutes.to_numpy() == 0] = np.nan
+    return r
+
+
+def seasonal_factor(df: pd.DataFrame, tf: str, days: int = SEASON_DAYS) -> np.ndarray:
+    """Per-slot variance factor s_k for each row (mean 1 across a day's slots), from PREVIOUS days only.
+
+    v0.1.1 (HMK 011): mean |r| per slot over the last ``days`` days (from MIN_SEASON_DAYS on), squared and
+    normalized; empty bars excluded; floored at SEASON_FLOOR. (v0.1.0 used the expanding mean of r^2, which the
+    2020 overnight crash moves dominated, and counted empty bars as zero returns.) Daily bars: 1."""
     if tf == "1d":
         return np.ones(len(df))
-    r2 = df.ret_bp.to_numpy(float) ** 2
-    P = pd.DataFrame({"d": df.trade_date.to_numpy(), "k": df.k.to_numpy(), "r2": r2}).pivot_table(
-        index="d", columns="k", values="r2", aggfunc="mean", dropna=False).sort_index()
-    M = P.expanding(min_periods=MIN_SEASON_DAYS).mean().shift(1)
-    S = M.div(M.mean(axis=1), axis=0)
+    a = np.abs(traded_returns(df))
+    P = pd.DataFrame({"d": df.trade_date.to_numpy(), "k": df.k.to_numpy(), "a": a}).pivot_table(
+        index="d", columns="k", values="a", aggfunc="mean", dropna=False).sort_index()
+    M = P.rolling(days, min_periods=MIN_SEASON_DAYS).mean().shift(1) ** 2
+    S = M.div(M.mean(axis=1), axis=0).clip(lower=SEASON_FLOOR)
     s = S.rename_axis(index="trade_date", columns="k").reset_index().melt(id_vars="trade_date", var_name="k",
                                                                          value_name="s")
-    out = df[["trade_date", "k"]].merge(s, on=["trade_date", "k"], how="left").s.to_numpy(float)
-    return out
+    s["k"] = s.k.astype(int)
+    return df[["trade_date", "k"]].merge(s, on=["trade_date", "k"], how="left").s.to_numpy(float)
 
 
 def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: float = BIG_Z) -> pd.DataFrame:
@@ -1170,7 +1185,7 @@ def vol_states2(df: pd.DataFrame, tf: str, N: int, base_band: float, big_z: floa
     sigma_bar_t = expanding mean of sqrt(level): the same rule as HMK 04 (band / sqrt(N) at average volatility).
     O (5 states): z = r / sigma_t; <= -big_z big_down, < -c down, |z| <= c flat, > c up, >= big_z big_up.
     R (3 states): Z = N-bar return sum / sqrt(sum of the N sigma^2); <= -c bear, >= +c bull."""
-    r = df.ret_bp.to_numpy(float)
+    r = traded_returns(df)
     s = seasonal_factor(df, tf)
     u2 = pd.Series(np.where(np.isfinite(r) & np.isfinite(s), r * r / s, np.nan))
     nobs = u2.notna().cumsum().to_numpy()

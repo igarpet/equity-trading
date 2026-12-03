@@ -27,3 +27,5 @@ Protocol: [`HMK 002`](../../discussions/MNQ_Hierarchical_Markov/002_claude_hmk01
 **Result HMK 03 (run `70084c7`, readout [`007`](../../discussions/MNQ_Hierarchical_Markov/007_claude_hmk03_readout.md)).** The daily state is not independent of the 1 h and 15 m states or transitions (beyond shuffled returns in all 8 cases); mostly a volatility effect (daily bear = turbulent intraday, daily bull = calm) with a smaller directional tilt. 15 m \| 1 h dependence (band) is the window overlap.
 
 **Result HMK 04 (run `a47130c`, readout [`009`](../../discussions/MNQ_Hierarchical_Markov/009_claude_hmk04_readout.md)).** Volatility-scaled bands work; single-bar states still encode volatility (and time of day), not direction; top-down effects on the next lower-timeframe bar ≤ 1.6 pp; one daily-horizon reversal pattern on ≈ 160–250 days per cell.
+
+**HMK 05 run `9e0a7be`:** not read — the time-of-day check failed ([`011`](../../discussions/MNQ_Hierarchical_Markov/011_claude_hmk05_check_failed.md)); engine 0.1.1 fixes it; rerun 05.

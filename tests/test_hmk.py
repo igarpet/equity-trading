@@ -231,3 +231,22 @@ def test_hb_tables2_disjoint_and_states(tmp_path):
     s15, e15 = pd.to_datetime(F.O_15m_start), pd.to_datetime(F.O_15m_end)
     s5, e5 = pd.to_datetime(F.O_5m_start), pd.to_datetime(F.O_5m_end)
     assert ((e15[m] <= s5[m]) | (e5[m] <= s15[m])).all()
+
+
+def test_seasonal_factor_robust_to_early_outliers_and_empty_bars():
+    rng = np.random.default_rng(6)
+    days = pd.date_range("2020-01-01", periods=200, freq="D")
+    k = np.tile(np.arange(10), len(days))
+    prof = np.where(np.arange(10) < 3, 3.0, 1.0)
+    r = rng.normal(0, 10, len(k)) * prof[k]
+    r[(k == 7) & (np.arange(len(k)) < 300)] *= 40                       # crash-like moves in a quiet slot, early only
+    minutes = np.ones(len(k), int)
+    minutes[(k == 9) & (np.arange(len(k)) % 20 == 9)] = 0               # some empty bars
+    r[minutes == 0] = 0.0
+    df = pd.DataFrame({"trade_date": np.repeat(days.date, 10), "k": k, "ret_bp": r, "minutes": minutes})
+    s = H.seasonal_factor(df, "1h")[-10:]
+    assert s[0] / s[5] == pytest.approx(9.0, rel=0.3)
+    assert s[7] / s[5] == pytest.approx(1.0, rel=0.3)                    # early outliers forgotten after 60 days
+    st = H.vol_states2(df, "1h", 10, 0.02)
+    assert np.isfinite(st.z.to_numpy()[np.isfinite(st.z.to_numpy())]).all()
+    assert (st.O.to_numpy()[minutes == 0] == -1).all()                  # empty bars are not observations
