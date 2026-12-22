@@ -1,5 +1,7 @@
 # MNQ hierarchical Markov regimes — daily → 1 hour → 15 minutes (HMK)
 
+**Start here:** [`SUMMARY_01_06.md`](SUMMARY_01_06.md) — why, method (including the Bayesian updating), results and corrections for notebooks 01–06.
+
 **Question (HMK 01, descriptive).** What do the video's bull/sideways/bear transition matrices look like for MNQ on daily, 1-hour and 15-minute bars, and how much of their persistence is real rather than built into the 20-bar rule? No trading test.
 
 Protocol: [`HMK 002`](../../discussions/MNQ_Hierarchical_Markov/002_claude_hmk01_transition_matrices.md) (supersedes the withdrawn HMK 001).
