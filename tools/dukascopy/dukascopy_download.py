@@ -58,7 +58,11 @@ DIVISOR = {
     "CADJPY": 1_000, "CHFJPY": 1_000, "NZDJPY": 1_000,
     "EURUSD": 100_000, "GBPUSD": 100_000, "AUDUSD": 100_000, "NZDUSD": 100_000,
     "USDCHF": 100_000, "USDCAD": 100_000,
+    "XAUUSD": 1_000,     # gold: 3 decimals (assumed; the run prints the median bid to confirm, ~1,500-4,500)
 }
+
+# Expected price range per symbol: a median bid outside it after a run means the divisor is wrong.
+SANITY = {"XAUUSD": (500.0, 10_000.0)}
 
 REC = np.dtype([("ms", ">u4"), ("ask", ">u4"), ("bid", ">u4"),
                 ("ask_vol", ">f4"), ("bid_vol", ">f4")])
@@ -268,6 +272,12 @@ def main() -> int:
     if counts["retry"]:
         print(f"{counts['retry']} days had network errors -- rerun the same command to fill them.")
     print(f"Permanent gaps logged in {gaps_file}")
+    files = sorted(root.rglob(f"{sym}_*.parquet"))
+    if files:
+        med = float(pd.read_parquet(files[-1], columns=["bid"])["bid"].median())
+        lo, hi = SANITY.get(sym, (0.0, float("inf")))
+        flag = "" if lo <= med <= hi else f"  <-- OUTSIDE {lo:,.0f}-{hi:,.0f}: the price divisor for {sym} is wrong, stop and report"
+        print(f"Median bid in the newest file ({files[-1].name}): {med:,.3f}{flag}")
     return 0
 
 

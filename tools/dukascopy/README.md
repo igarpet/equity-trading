@@ -54,3 +54,16 @@ python tools/dukascopy/dukascopy_bond_candles.py --start 2017-12-29 --end 2025-1
 - These are CFDs following the front futures contract: prices jump at quarterly rolls, the spread is Dukascopy's, volume is not exchange volume.
 
 **Request timeout.** Default `--timeout 30` seconds. A 10-second timeout (2026-11-16) made a 5-hour bond run fail on most days and was reverted on 2026-11-17. The progress line reports the time per answered request and per exception separately.
+
+## XAUUSD (gold) ticks — liquidity-sweep backtest
+
+```
+# test one month first (prints the folder size and the median bid of the newest day: expect ~1,500-4,500)
+python tools/dukascopy/dukascopy_download.py --symbol XAUUSD --start 2024-01-01 --end 2024-01-31 --workers 4
+# 2020-2025 (2026 kept for a final check)
+python tools/dukascopy/dukascopy_download.py --symbol XAUUSD --start 2020-01-01 --end 2025-12-31 --workers 4
+```
+
+- Divisor 1,000 (3 decimals) is assumed. A median bid outside 500-10,000 is flagged at the end of the run: stop and report it.
+- Output: `D:\MarketData\Dukascopy\XAUUSD\<hours_tag>\<YYYY>\XAUUSD_<YYYY-MM-DD>.parquet`.
+- Size is not known yet: check the one-month test's folder size and multiply by 72 for 2020-2025.

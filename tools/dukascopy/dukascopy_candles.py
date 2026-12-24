@@ -84,6 +84,8 @@ class FormatError(RuntimeError):
 
 
 def divisor(sym: str) -> int:
+    if sym == "XAUUSD":
+        return 1_000                     # gold: 3 decimals (assumed; check the median price after the run)
     return 1_000 if sym.endswith("JPY") else 100_000
 
 
